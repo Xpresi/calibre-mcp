@@ -12,8 +12,11 @@ from typing import Any
 from ..backend import (
     BOOK_CHILD_TABLES,
     METADATA_TABLES,
+    OPF_NEXT_STEP,
     UnsafeLibraryPath,
     calibre_sanitize as _calibre_sanitize,
+    mark_linked_books_dirty,
+    mark_metadata_dirty,
     resolve_book_dir,
 )
 from ..utils.titlecase import smart_title_case, is_all_uppercase
@@ -422,6 +425,11 @@ def fix_book_paths(
                 # Update books.path in DB
                 conn.execute("UPDATE books SET path=? WHERE id=?",
                              (fix["expected_path"], fix["id"]))
+                # The path itself is not in the OPF, but Calibre's update_path()
+                # queues the book too: a path that no longer matches means the
+                # title or author changed, possibly without the OPF being rewritten.
+                if fix["current_path"] != fix["expected_path"]:
+                    mark_metadata_dirty(conn, [fix["id"]])
                 applied.append(fix["id"])
                 pending_in_txn += 1
 
@@ -586,6 +594,7 @@ def merge_authors(
                         "UPDATE books SET author_sort=? WHERE id=?",
                         (canonical["sort"], book["book_id"]),
                     )
+                    mark_metadata_dirty(conn, [book["book_id"]])
                 except Exception as exc:
                     errors.append({"book_id": book["book_id"], "error": str(exc)})
 
@@ -629,13 +638,12 @@ def merge_authors(
 
     # The merged author's name (used as a directory) may differ from the variant
     # names — directories on disk stay stale until fix_book_paths is run, and OPF
-    # files stay stale until embed_metadata is run. Surface this so the caller
+    # files stay stale until backup_metadata_opf is run. Surface this so the caller
     # doesn't end up with DB ↔ disk ↔ OPF drift.
     result["next_steps"] = [
         "Run fix_book_paths(dry_run=true) to rename book directories on disk",
         "Run verify_file_integrity to confirm files still resolve after the path update",
-        "Run embed_metadata on the affected book IDs so OPF files reflect the merge "
-        "(otherwise restore_database from OPFs will recreate the variant authors)",
+        OPF_NEXT_STEP,
     ]
     result["affected_book_ids"] = [b["book_id"] for b in affected_books]
 
@@ -764,6 +772,7 @@ def normalize_uppercase(
                         "UPDATE books SET title=?, sort=? WHERE id=?",
                         (ch["new"], new_sort, ch["id"]),
                     )
+                mark_metadata_dirty(conn, [ch["id"] for ch in changes])
 
             elif item_type == "tags":
                 # Tags table has a unique constraint on name — rename directly
@@ -772,6 +781,7 @@ def normalize_uppercase(
                         "UPDATE tags SET name=? WHERE id=?",
                         (ch["new"], ch["id"]),
                     )
+                    mark_linked_books_dirty(conn, "books_tags_link", "tag", ch["id"])
 
             elif item_type == "publishers":
                 # Publishers table has a unique constraint on name — rename directly
@@ -780,9 +790,13 @@ def normalize_uppercase(
                         "UPDATE publishers SET name=? WHERE id=?",
                         (ch["new"], ch["id"]),
                     )
+                    mark_linked_books_dirty(
+                        conn, "books_publishers_link", "publisher", ch["id"]
+                    )
 
             elif item_type == "series":
                 for ch in changes:
+                    mark_linked_books_dirty(conn, "books_series_link", "series", ch["id"])
                     if ch["conflict_id"]:
                         # Merge: move all books to existing series, delete old
                         conn.execute(
@@ -819,14 +833,11 @@ def normalize_uppercase(
         result["next_steps"] = [
             "Run fix_book_paths(dry_run=true) to rename book directories on disk",
             "Run verify_file_integrity to confirm files still resolve after the path update",
-            "Run embed_metadata on the affected book IDs so OPF files reflect the new titles",
+            OPF_NEXT_STEP,
         ]
         result["affected_book_ids"] = affected_book_ids
     elif item_type in ("tags", "publishers", "series"):
-        result["next_steps"] = [
-            f"Run embed_metadata on books that use the renamed {item_type} so OPF files "
-            "stay in sync (otherwise restore_database from OPFs will recreate the old names)",
-        ]
+        result["next_steps"] = [OPF_NEXT_STEP]
     return result
 
 
@@ -892,6 +903,7 @@ def fix_series_numbers(
                     "UPDATE books SET series_index=? WHERE id=?",
                     (ch["new_index"], ch["book_id"]),
                 )
+            mark_metadata_dirty(conn, [ch["book_id"] for ch in changes])
     except Exception as exc:
         return {"status": "error", "message": str(exc), "series": series_name}
 
@@ -961,6 +973,7 @@ def rename_author(
                 "WHERE id IN (SELECT book FROM books_authors_link WHERE author=?)",
                 (new_sort, author_id),
             )
+            mark_linked_books_dirty(conn, "books_authors_link", "author", author_id)
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
 
@@ -993,8 +1006,7 @@ def rename_author(
     result["next_steps"] = [
         "Run fix_book_paths(dry_run=true) to rename the author directory on disk",
         "Run verify_file_integrity to confirm files still resolve after the path update",
-        "Run embed_metadata on the author's books so OPF files reflect the new name "
-        "(otherwise restore_database from OPFs will recreate the old name)",
+        OPF_NEXT_STEP,
     ]
 
     return result
@@ -1082,6 +1094,7 @@ def fix_author_sort(
                     "UPDATE books SET author_sort=? WHERE id=?",
                     (m["correct"], m["id"]),
                 )
+            mark_metadata_dirty(conn, [m["id"] for m in mismatches])
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
 

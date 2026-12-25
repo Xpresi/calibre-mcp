@@ -15,7 +15,9 @@ logger = logging.getLogger("calibre_mcp")
 from ..backend import (  # noqa: E402
     BOOK_CHILD_TABLES,
     METADATA_TABLES,
+    OPF_NEXT_STEP,
     UnsafeLibraryPath,
+    mark_metadata_dirty,
     resolve_book_dir,
     _calibre_title_sort as _compute_title_sort,
 )
@@ -36,8 +38,7 @@ def _path_drift_next_steps(book_ids: list[int]) -> dict[str, Any]:
         "next_steps": [
             "Run fix_book_paths(dry_run=true) to rename book directories on disk",
             "Run verify_file_integrity to confirm files still resolve after the path update",
-            "Run embed_metadata on the affected book IDs so OPF files reflect the change "
-            "(otherwise restore_database from OPFs will recreate the old values)",
+            OPF_NEXT_STEP,
         ],
         "affected_book_ids": book_ids,
         "warning": (
@@ -298,6 +299,9 @@ def _set_metadata_sqlite(backend, book_id: int, fields: dict, cleanup_orphans: b
                 (pubdate, book_id),
             )
             changed.append(f"pubdate → {pubdate}")
+
+        if changed:
+            mark_metadata_dirty(conn, [book_id])
 
         conn.execute("COMMIT")
         logger.info(f"SQLite updated book {book_id}: {changed}")
@@ -770,6 +774,8 @@ def embed_metadata(
     After changing titles/authors via set_metadata, the .epub/.fb2 files
     still contain old metadata internally. This syncs them.
 
+    Does NOT touch the per-book metadata.opf — that is backup_metadata_opf.
+
     Uses: calibredb embed_metadata
 
     Args:
@@ -823,10 +829,16 @@ def embed_metadata(
         return {"status": "error", "message": str(e)}
 
 
-def backup_metadata_opf(backend) -> dict[str, Any]:
+def backup_metadata_opf(backend, only_pending: bool = False) -> dict[str, Any]:
     """
     Export per-book metadata to OPF files using calibredb backup_metadata.
     Creates/updates .opf files inside each book's directory.
+
+    Args:
+        only_pending: If True, rewrite only the books queued in metadata_dirtied
+            (every write tool here queues the books it changes); calibredb empties
+            the queue as it goes. If False (default), rewrite all of them.
+
     This is different from backup_database — it's per-book OPF, useful as
     a safety net against database corruption.
 
@@ -835,13 +847,26 @@ def backup_metadata_opf(backend) -> dict[str, Any]:
     the PID and log file path; check the log file to confirm completion.
     """
     try:
+        pending = None
+        if only_pending:
+            pending = backend.query_db(
+                "SELECT COUNT(*) AS n FROM metadata_dirtied"
+            )[0]["n"]
+            if not pending:
+                return {
+                    "status": "no_action",
+                    "pending_books": 0,
+                    "message": "No books are waiting for their metadata.opf to be rewritten.",
+                }
+
         log_path = Path(backend.config.library_path) / "_backup_metadata.log"
         cmd = [
             backend.calibredb,
             "backup_metadata",
             "--with-library", backend.library,
-            "--all",
         ]
+        if not only_pending:
+            cmd.append("--all")
         log_file = open(log_path, "w", encoding="utf-8")
         kwargs: dict = {
             "stdout": log_file,
@@ -855,6 +880,19 @@ def backup_metadata_opf(backend) -> dict[str, Any]:
             kwargs["start_new_session"] = True
 
         proc = subprocess.Popen(cmd, **kwargs)
+        if only_pending:
+            return {
+                "status": "started",
+                "pid": proc.pid,
+                "log_file": str(log_path),
+                "pending_books": pending,
+                "message": (
+                    f"calibredb backup_metadata running in background (PID {proc.pid}) "
+                    f"for {pending} pending book(s). Output is being written to: {log_path}. "
+                    "It is done when raw_sql_query('SELECT COUNT(*) FROM metadata_dirtied') "
+                    "returns 0; do not launch it again before that."
+                ),
+            }
         return {
             "status": "started",
             "pid": proc.pid,

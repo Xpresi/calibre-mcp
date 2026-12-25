@@ -496,7 +496,8 @@ TOOLS = [
         description=(
             "Embed metadata from the Calibre DB into actual book files (.epub, .fb2, etc.). "
             "After changing titles/authors via set_metadata, files still contain old metadata internally. "
-            "This syncs them. Can process specific books or all books."
+            "This syncs them. Can process specific books or all books. "
+            "Does NOT update the per-book metadata.opf files: use backup_metadata_opf for that."
         ),
         inputSchema={
             "type": "object",
@@ -514,9 +515,20 @@ TOOLS = [
             "(calibredb backup_metadata). Different from backup_database — this is "
             "per-book, useful against DB corruption and to protect changes from "
             "restore_database reverting them. Runs as a BACKGROUND process (returns "
-            "immediately with PID + log_file path). Allow 10-30 min for large libraries."
+            "immediately with PID + log_file path). By default rewrites ALL books (10-30 min "
+            "for large libraries); only_pending=true rewrites only the books changed since "
+            "their last OPF, which is what you want after using the write tools."
         ),
-        inputSchema={"type": "object", "properties": {}},
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "only_pending": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Rewrite only the books queued in metadata_dirtied (the write tools queue every book they change).",
+                },
+            },
+        },
     ),
     Tool(
         name="export_catalog",
@@ -1003,7 +1015,7 @@ async def _dispatch(name: str, arguments: dict[str, Any]) -> list[TextContent]:
             case "embed_metadata":
                 return _json_response(write.embed_metadata(backend, **arguments))
             case "backup_metadata_opf":
-                return _json_response(write.backup_metadata_opf(backend))
+                return _json_response(write.backup_metadata_opf(backend, **arguments))
             case "export_catalog":
                 return _json_response(write.export_catalog(backend, **arguments))
             case "fts_index":
