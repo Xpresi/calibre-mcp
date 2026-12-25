@@ -111,6 +111,21 @@ Or with uv:
 
 `calibredb` cannot run while the Calibre GUI is open (database lock). The server detects this automatically and returns a clear error if Calibre is running. Close Calibre, then retry.
 
+## Keeping `metadata.opf` in sync
+
+Calibre keeps a `metadata.opf` next to each book; restoring a library from disk
+reads those files, so stale ones bring old titles and authors back. Calibre
+rewrites only the books listed in its `metadata_dirtied` table, and every write
+tool here adds the books it changes to that table in the same transaction.
+
+The files themselves are rewritten when you run
+`backup_metadata_opf(only_pending=true)`, or by Calibre on its own the next time
+it is opened. `embed_metadata` is a different thing: it updates the metadata
+inside the book files and leaves `metadata.opf` as it was.
+
+Changes made with version 0.3.0 or earlier were never queued. Run
+`backup_metadata_opf` once without arguments to refresh every book.
+
 ---
 
 ## Tools reference
@@ -161,9 +176,9 @@ Or with uv:
 | `fix_book_paths` | Modifies DB + filesystem | Rename book directories to match current DB metadata |
 | `cleanup_orphan_links` | Modifies DB | Remove broken entries from link tables |
 | `fetch_metadata` | Modifies DB | Download and apply metadata from OpenLibrary or Google Books |
-| `embed_metadata` | Modifies files | Write DB metadata into epub/fb2 file headers |
+| `embed_metadata` | Modifies files | Write DB metadata inside the book files (epub, fb2…). Does not touch `metadata.opf` |
 | `backup_database` | None | Copy `metadata.db` to a timestamped backup file |
-| `backup_metadata_opf` | None | Write per-book OPF files (resilient to DB corruption) |
+| `backup_metadata_opf` | None | Write per-book `metadata.opf` files (resilient to DB corruption). All books by default; `only_pending=true` for just the changed ones |
 | `vacuum_database` | None | Compact DB after bulk deletions |
 
 ### Reporting

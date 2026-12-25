@@ -28,6 +28,21 @@
   `dry_run="dry"` became `False` — a real run. It is now rejected. A
   `dry_run=0` now also triggers the automatic backup.
 
+- **`metadata.opf` files no longer go stale after a write.** Direct SQLite
+  writes did not queue the affected books in `metadata_dirtied`, so Calibre
+  never rewrote their OPF and a restore from disk would have brought back the
+  names from before every merge and rename. All write tools (and
+  `fix_book_paths`) now queue them in the same transaction. Books changed with
+  earlier versions need one full `backup_metadata_opf`.
+- **`next_steps` no longer recommend `embed_metadata` for the OPF files.** It
+  updates the metadata inside the book files and never touches `metadata.opf`.
+  They now point to `backup_metadata_opf(only_pending=true)`.
+
+### Added
+
+- `backup_metadata_opf(only_pending=true)` rewrites only the queued books. The
+  default is still every book.
+
 ### Fixed — other
 
 - `mcp` is pinned to `<2`: mcp 2.x renamed `Tool.inputSchema`, so a fresh

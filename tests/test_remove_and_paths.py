@@ -67,7 +67,7 @@ CREATE TABLE books_plugin_data (id INTEGER PRIMARY KEY, book INTEGER NOT NULL, n
 CREATE TABLE last_read_positions (id INTEGER PRIMARY KEY, book INTEGER NOT NULL, format TEXT, user TEXT, device TEXT);
 CREATE TABLE annotations (id INTEGER PRIMARY KEY, book INTEGER NOT NULL);
 CREATE TABLE annotations_dirtied (id INTEGER PRIMARY KEY, book INTEGER NOT NULL);
-CREATE TABLE metadata_dirtied (id INTEGER PRIMARY KEY, book INTEGER NOT NULL);
+CREATE TABLE metadata_dirtied (id INTEGER PRIMARY KEY, book INTEGER NOT NULL, UNIQUE(book));
 CREATE TABLE conversion_options (id INTEGER PRIMARY KEY, book INTEGER NOT NULL, format TEXT, data BLOB);
 """
 

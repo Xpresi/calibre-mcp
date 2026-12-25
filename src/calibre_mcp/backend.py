@@ -12,7 +12,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any
+from typing import Any, Iterable
 
 from .config import Config
 
@@ -114,6 +114,45 @@ METADATA_TABLES: list[tuple[str, str, str, str]] = [
     ("publishers", "publisher", "books_publishers_link", "name"),
     ("languages",  "lang_code", "books_languages_link",  "lang_code"),
 ]
+
+
+# Follow-up advice shared by every tool whose write leaves metadata.opf stale.
+# embed_metadata is NOT the tool for this: it rewrites the metadata inside the
+# book files and leaves metadata.opf untouched.
+OPF_NEXT_STEP = (
+    "Run backup_metadata_opf(only_pending=true) to rewrite the metadata.opf of the "
+    "changed books (already queued in metadata_dirtied; Calibre also does it by "
+    "itself the next time it is opened). Until then, restoring the library from "
+    "the OPFs would bring the old values back"
+)
+
+
+def mark_metadata_dirty(conn: sqlite3.Connection, book_ids: Iterable[int]) -> None:
+    """
+    Queue books in metadata_dirtied so Calibre rewrites their metadata.opf.
+
+    Calibre only regenerates the OPF of books listed there, and it lists them
+    itself when a change goes through its API. Direct SQLite writes bypass that,
+    so every write that changes something stored in the OPF must call this INSIDE
+    the same transaction. Ids that are not in `books` are ignored, and the
+    table's UNIQUE(book) makes repeated calls harmless.
+    """
+    conn.executemany(
+        "INSERT OR IGNORE INTO metadata_dirtied(book) SELECT id FROM books WHERE id=?",
+        [(book_id,) for book_id in book_ids],
+    )
+
+
+def mark_linked_books_dirty(
+    conn: sqlite3.Connection, link_table: str, link_col: str, item_id: int
+) -> None:
+    """
+    Queue every book linked to one author/tag/publisher/series.
+
+    Call it BEFORE relinking or deleting the item: it reads the current links.
+    """
+    rows = conn.execute(f"SELECT book FROM {link_table} WHERE {link_col}=?", (item_id,))
+    mark_metadata_dirty(conn, [r[0] for r in rows.fetchall()])
 
 
 class CalibreError(Exception):
